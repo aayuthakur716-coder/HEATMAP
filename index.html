@@ -15,7 +15,7 @@ label{display:flex;align-items:center;gap:8px;color:var(--mute)}
 select{background:#0b1c2c;color:var(--text);border:1px solid var(--line);border-radius:3px;padding:3px 6px;font:inherit}
 input[type=range]{accent-color:#2fb0b8;width:100px}
 input[type=checkbox]{accent-color:#2fb0b8}
-output{min-width:46px;color:var(--text);font-variant-numeric:tabular-nums}
+output{min-width:70px;color:var(--text);font-variant-numeric:tabular-nums}
 #tf{display:flex;border:1px solid var(--line);border-radius:3px;overflow:hidden}
 #tf button{background:transparent;color:var(--mute);border:0;border-right:1px solid var(--line);padding:3px 9px;font:inherit;cursor:pointer}
 #tf button:last-child{border-right:0}
@@ -36,6 +36,7 @@ canvas{display:block;width:100%;height:100%}
   <div id="tf"></div>
   <label>Range <input id="zoom" type="range" min="40" max="400" value="160"><output id="zo"></output></label>
   <label>Min bubble <input id="flt" type="range" min="0" max="100" value="40"><output id="fo"></output></label>
+  <label>Liquidity filter <input id="liq" type="range" min="0" max="100" value="20"><output id="lo" style="min-width:92px"></output></label>
   <label><input id="lv" type="checkbox" checked>7d levels</label>
   <span class="sp"></span>
   <span id="px">–</span>
@@ -259,6 +260,11 @@ const lut = (() => {
   return out;
 })();
 const minUsd = () => { const v = +$('flt').value; return v ? 10 ** (2 + v / 25) : 0; };
+const fmtQ = v => v >= 1e4 ? (v / 1e3).toFixed(0) + 'k' : v >= 1e3 ? (v / 1e3).toFixed(1) + 'k' : v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v >= 1 ? v.toFixed(2) : v.toFixed(3);
+function label(txt, x, y, al){
+  c.font = '10px system-ui'; c.textAlign = al; c.textBaseline = 'middle'; c.lineWidth = 3; c.lineJoin = 'round';
+  c.strokeStyle = 'rgba(5,12,20,.9)'; c.strokeText(txt, x, y); c.fillStyle = '#fff'; c.fillText(txt, x, y); c.textBaseline = 'alphabetic';
+}
 const fmtUsd = v => v >= 1e6 ? (v/1e6).toFixed(1)+'M' : v >= 1e3 ? Math.round(v/1e3)+'k' : Math.round(v);
 function sphere(x, y, r, f){
   c.save(); c.beginPath(); c.arc(x, y, r, 0, 6.2832); c.clip();
@@ -272,7 +278,7 @@ function sphere(x, y, r, f){
 }
 
 function draw(){
-  const [W, H] = fit(), SW = 150, PW = W - SW, VH = 46, CH = Math.min(110, H * .2), HH = H - VH - CH;
+  const [W, H] = fit(), SW = 170, PW = W - SW, VH = 46, CH = Math.min(110, H * .2), HH = H - VH - CH;
   c.fillStyle = BG; c.fillRect(0, 0, W, H);
   if (!cols.length && !kl.length) return;
   const now = tnow(), WIN = TF[tf], long = WIN > 3e5, t0 = now - WIN;
@@ -286,9 +292,10 @@ function draw(){
   } else {
     viewRows = +$('zoom').value; lo = Math.round((smooth || ref()) / b0) - viewRows / 2;
   }
-  $('zo').textContent = long ? 'auto' : '±' + (viewRows / 2 * b0).toFixed(b0 < 1 ? 2 : 0);
   $('fo').textContent = minUsd() ? '≥ $' + fmtUsd(minUsd()) : 'All';
   const m = Math.max(1, Math.ceil(viewRows / (HH / 6))), nr = Math.ceil(viewRows / m), rh = HH / nr;
+  $('zo').textContent = (long ? 'auto' : '±' + +(viewRows / 2 * b0).toFixed(2)) + ' · row ' + +(m * b0).toFixed(3);
+  const tc = +$('liq').value / 100 * .9, unit = sym.replace('USDT', '');
   const X = t => PW - (now - t) / WIN * PW;
   const Y = p => HH - (p / b0 - lo) / (nr * m) * HH;
   const rowVal = (q, r) => {
@@ -312,17 +319,36 @@ function draw(){
     groups.push({t:vis[i].t, g});
   }
   c.save(); c.beginPath(); c.rect(0, 0, PW, HH); c.clip();
+  const cut = Math.max(.03, tc * .85);
+  $('lo').textContent = mx ? '≥ ' + fmtQ(mx * (cut / 1.1) ** 2) + ' ' + unit : '–';
   groups.forEach((q, j) => {
     const x = X(q.t), nx = groups[j+1] ? X(groups[j+1].t) : x + (X(q.t + colMs) - x);
     const w = Math.max(1, Math.min(nx - x, X(q.t + colMs * 1.5) - x) + .5);
     for (let r = 0; r < nr; r++){
       if (!q.g[r]) continue;
       const t = Math.min(1, Math.sqrt(q.g[r] / mx) * 1.1);
-      if (t < 0.03) continue;
-      c.fillStyle = lut[(t * 255) | 0];
+      if (t < cut) continue;
+      const a = tc ? Math.min(1, (t - cut) / (tc * .15 + 1e-9)) : 1;
+      c.globalAlpha = a;
+      c.fillStyle = lut[(Math.min(1, (t - cut) / (1 - cut)) * 255) | 0];
       c.fillRect(x, HH - (r + 1) * rh, w, rh + .5);
     }
   });
+  c.globalAlpha = 1;
+  /* order size written on big liquidity bands, like Bookmap */
+  const labMs = WIN * 120 / PW; let prevAn = -1;
+  for (const q of groups){
+    const an = Math.floor(q.t / labMs);
+    if (an === prevAn) continue;
+    prevAn = an;
+    const x = X(q.t);
+    for (let r = 0; r < nr; r++){
+      const v = q.g[r];
+      if (!v || Math.sqrt(v / mx) * 1.1 < Math.max(cut + .02, .3)) continue;
+      if (v <= (q.g[r - 1] || 0) || v < (q.g[r + 1] || 0)) continue;
+      label(fmtQ(v), x + 3, HH - (r + .5) * rh, 'left');
+    }
+  }
   /* 7d volume profile + levels (from Binance 1m history) */
   if (prof && $('lv').checked){
     for (let i = 0; i < prof.n; i++){
@@ -385,19 +411,24 @@ function draw(){
     const lg = []; let lm = 1e-9;
     for (let r = 0; r < nr; r++){ lg[r] = rowVal(lc, r); if (lg[r] > lm) lm = lg[r]; }
     for (let r = 0; r < nr; r++){
-      if (!lg[r]) continue;
+      if (!lg[r] || Math.sqrt(lg[r] / lm) * 1.1 < cut) continue;
       const price = (lo + r * m + m / 2) * b0;
       c.fillStyle = price < mid ? 'rgba(47,196,107,.75)' : 'rgba(224,70,58,.75)';
-      c.fillRect(PW + 2, HH - (r + 1) * rh + 1, Math.sqrt(lg[r] / lm) * 84, Math.max(1, rh - 1));
+      c.fillRect(PW + 2, HH - (r + 1) * rh + 1, Math.min(1, Math.sqrt(lg[r] / lm)) * 84, Math.max(1, rh - 1));
+    }
+    for (let r = 0; r < nr; r++){
+      if (!lg[r] || Math.sqrt(lg[r] / lm) * 1.1 < cut) continue;
+      if (rh < 10 && (lg[r] <= (lg[r - 1] || 0) || lg[r] < (lg[r + 1] || 0))) continue;
+      label(fmtQ(lg[r]), PW + 5, HH - (r + .5) * rh, 'left');
     }
   }
   c.fillStyle = '#7e93a6'; c.font = '11px system-ui'; c.textAlign = 'left';
   const sp = niceStep(viewRows * b0 / 7);
-  for (let p = Math.ceil(lo * b0 / sp) * sp; p < (lo + viewRows) * b0; p += sp) c.fillText(p.toFixed(dec()), PW + 90, Y(p) + 4);
+  for (let p = Math.ceil(lo * b0 / sp) * sp; p < (lo + viewRows) * b0; p += sp) c.fillText(p.toFixed(dec()), PW + 98, Y(p) + 4);
   const lp = lastPx || mid || (kl.length ? kl[kl.length - 1].c : 0), yy = Y(lp);
   if (lp && yy > 9 && yy < HH - 9){
-    c.fillStyle = '#cfdbe6'; c.fillRect(PW + 86, yy - 9, SW - 86, 18);
-    c.fillStyle = '#0b1c2c'; c.fillText(lp.toFixed(dec()), PW + 90, yy + 4);
+    c.fillStyle = '#cfdbe6'; c.fillRect(PW + 94, yy - 9, SW - 94, 18);
+    c.fillStyle = '#0b1c2c'; c.fillText(lp.toFixed(dec()), PW + 98, yy + 4);
   }
   /* volume bars */
   const bars = []; let vm = 0, bw;
@@ -458,7 +489,7 @@ for (const k of Object.keys(TF)){
   $('tf').appendChild(b);
 }
 $('sym').onchange = e => { sym = e.target.value; saveHist(); clearHistory(); connect(); loadAll(); };
-['zoom', 'flt', 'lv'].forEach(id => $(id).oninput = () => force = true);
+['zoom', 'flt', 'lv', 'liq'].forEach(id => $(id).oninput = () => force = true);
 clearHistory(); connect(); loadAll();
 </script>
 </body>

@@ -15,6 +15,10 @@ Single static page (`index.html`), no build step, no API keys.
 
 Binance does not publish historical order books, so past resting liquidity cannot be downloaded. The heatmap history builds up while a tab is open. For 24/7 recording you need a small server that stores the depth stream.
 
+## Reading the chart
+- **Numbers on the heatmap** are the resting order size (in the base coin, e.g. BTC) at that price row, written on large bands. The right column shows the current book size per price row. One row = the price band shown next to Range (`row 2` means $2), and the number is the total size inside that band.
+- **Liquidity filter** slider: move right to fade small ("garbage") liquidity. Only sizes above the value shown next to the slider stay visible, and the colours stretch over what is left.
+
 ## Accuracy
 - Order book is rebuilt from a 5000-level snapshot plus diff events. Any gap in update IDs triggers an automatic resync.
 - Heat columns and trades are aligned to Binance server time (estimated from event timestamps).
