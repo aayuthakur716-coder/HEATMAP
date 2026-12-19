@@ -3,52 +3,38 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Binance Liquidity Heatmap</title>
+<title>Liquidity Heatmap</title>
 <style>
-:root{--bg:#0b1020;--panel:#111833;--line:#1f2a52;--text:#dbe3ff;--mute:#7d8bb8;--buy:#3cdc82;--sell:#ff505a}
+:root{--bg:#0b1c2c;--bar:#142230;--line:#1f3446;--text:#cfdbe6;--mute:#7e93a6;--buy:#2fc46b;--sell:#e0463a}
 *{box-sizing:border-box}
-html,body{height:100%;margin:0}
-body{background:var(--bg);color:var(--text);font:13px/1.4 "IBM Plex Sans",system-ui,sans-serif;display:flex;flex-direction:column}
-header{display:flex;flex-wrap:wrap;gap:14px 22px;align-items:center;padding:10px 14px;background:var(--panel);border-bottom:1px solid var(--line)}
+html,body{height:100%;margin:0;overflow:hidden}
+body{background:var(--bg);color:var(--text);font:12px/1.4 "Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column}
+header{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;padding:6px 12px;background:var(--bar);border-bottom:1px solid var(--line)}
+b{font-weight:600;letter-spacing:.3px}
 label{display:flex;align-items:center;gap:8px;color:var(--mute)}
-select,input{accent-color:#18a0b8}
-select{background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:4px;padding:4px 6px;font:inherit}
-output{min-width:62px;color:var(--text);font-variant-numeric:tabular-nums}
+select{background:#0b1c2c;color:var(--text);border:1px solid var(--line);border-radius:3px;padding:3px 6px;font:inherit}
+input{accent-color:#2fb0b8;width:110px}
+output{min-width:48px;color:var(--text);font-variant-numeric:tabular-nums}
 .sp{flex:1}
-#px{font-size:18px;font-weight:600;font-variant-numeric:tabular-nums}
+#px{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
 #st{display:flex;align-items:center;gap:6px;color:var(--mute)}
-#st i{width:8px;height:8px;border-radius:50%;background:#f2d544}
+#st i{width:8px;height:8px;border-radius:50%;background:#e8c43a}
 #st.live i{background:var(--buy)}
-main{flex:1;display:flex;min-height:0}
-#hmw{flex:1;min-width:0;position:relative}
-#dw{width:210px;border-left:1px solid var(--line)}
+main{flex:1;min-height:0}
 canvas{display:block;width:100%;height:100%}
-#note{position:absolute;left:10px;bottom:8px;color:var(--mute);font-size:12px;pointer-events:none}
-@media(max-width:700px){#dw{width:140px}}
 </style>
 </head>
 <body>
 <header>
-  <label>Pair
-    <select id="sym"><option>BTCUSDT</option><option>ETHUSDT</option><option>SOLUSDT</option></select>
-  </label>
-  <label>Time window
-    <select id="win"><option value="30">30 sec</option><option value="60" selected>1 min</option><option value="180">3 min</option></select>
-  </label>
-  <label>Price range
-    <input id="zoom" type="range" min="40" max="400" value="160"><output id="zo"></output>
-  </label>
-  <label>Min trade size
-    <input id="flt" type="range" min="0" max="100" value="0"><output id="fo">All</output>
-  </label>
+  <b>Liquidity Heatmap</b>
+  <select id="sym"><option>BTCUSDT</option><option>ETHUSDT</option><option>SOLUSDT</option></select>
+  <label>Range <input id="zoom" type="range" min="40" max="400" value="160"><output id="zo"></output></label>
+  <label>Min bubble <input id="flt" type="range" min="0" max="100" value="40"><output id="fo"></output></label>
   <span class="sp"></span>
   <span id="px">–</span>
   <span id="st"><i></i><span>connecting</span></span>
 </header>
-<main>
-  <div id="hmw"><canvas id="hm"></canvas><div id="note">White ring = trade of $250k or more</div></div>
-  <div id="dw"><canvas id="dom"></canvas></div>
-</main>
+<main><canvas id="cv"></canvas></main>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -56,14 +42,15 @@ const HOSTS = [
   {ws:'wss://stream.binance.com:9443/stream', rest:'https://api.binance.com'},
   {ws:'wss://data-stream.binance.vision/stream', rest:'https://data-api.binance.vision'}
 ];
-const N = 400, WHALE = 250000, KEEP = 200000;
+const N = 400, WHALE = 250000, WIN = 90000, KEEP = 130000, BG = '#0b1c2c';
 let sym = 'BTCUSDT', hostI = 0, ws, rt, retry = 0, gen = 0;
 let bids = new Map(), asks = new Map(), synced = false, buf = [], lastId = 0;
-let cols = [], trades = [], b0 = 0, smooth = 0, mid = 0, lastPx = 0, ladder = {a:[], b:[]};
+let cols = [], trades = [], tmap = new Map(), cvdPts = [], cvd = 0;
+let b0 = 0, mid = 0, smooth = 0, lastPx = 0;
 
 /* ---------- connection ---------- */
 function setStatus(s){ const el = $('st'); el.className = s === 'live' ? 'live' : ''; el.lastChild.textContent = s; }
-function clearHistory(){ cols = []; trades = []; b0 = 0; smooth = 0; lastPx = 0; }
+function clearHistory(){ cols = []; trades = []; tmap.clear(); cvdPts = []; cvd = 0; b0 = 0; smooth = 0; lastPx = 0; }
 function connect(){
   const g = ++gen; clearTimeout(rt);
   if (ws){ ws.onclose = null; ws.close(); }
@@ -104,8 +91,14 @@ function applyDepth(d){
   lastId = d.u;
 }
 function onTrade(t){
-  const p = +t.p, q = +t.q; lastPx = p;
-  trades.push({t:t.T, p, usd:p*q, buy:!t.m});
+  const p = +t.p, q = +t.q, usd = p * q, buy = !t.m; lastPx = p;
+  const key = Math.floor(t.T / 250) + '_' + p;
+  let b = tmap.get(key);
+  if (!b){ b = {key, t:t.T, p, buy:0, sell:0}; tmap.set(key, b); trades.push(b); }
+  buy ? b.buy += usd : b.sell += usd;
+  cvd += buy ? q : -q;
+  const k = Math.floor(t.T / 250) * 250, L = cvdPts[cvdPts.length - 1];
+  if (L && L.t === k) L.v = cvd; else cvdPts.push({t:k, v:cvd});
 }
 
 /* ---------- sampling every 100 ms ---------- */
@@ -113,6 +106,7 @@ function niceStep(x){
   const e = 10 ** Math.floor(Math.log10(x)), f = x / e;
   return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * e;
 }
+const dec = () => mid > 1000 ? 2 : mid > 10 ? 3 : 5;
 setInterval(() => {
   if (!synced || !bids.size || !asks.size) return;
   let bb = 0, ba = Infinity;
@@ -128,24 +122,22 @@ setInterval(() => {
   const now = Date.now();
   cols.push({t:now, base, data, mid});
   while (cols.length && cols[0].t < now - KEEP) cols.shift();
-  while (trades.length && trades[0].t < now - KEEP) trades.shift();
-  ladder.a = [...asks].sort((x,y) => x[0] - y[0]).slice(0, 20);
-  ladder.b = [...bids].sort((x,y) => y[0] - x[0]).slice(0, 20);
+  while (trades.length && trades[0].t < now - KEEP) tmap.delete(trades.shift().key);
+  while (cvdPts.length > 1 && cvdPts[1].t < now - KEEP) cvdPts.shift();
   $('px').textContent = (lastPx || mid).toFixed(dec());
 }, 100);
-const dec = () => mid > 1000 ? 2 : mid > 10 ? 3 : 5;
 
-/* ---------- canvas setup ---------- */
-const hm = $('hm'), dm = $('dom'), hc = hm.getContext('2d'), dc = dm.getContext('2d');
-function fit(c, x){
-  const r = devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
-  if (c.width !== w * r || c.height !== h * r){ c.width = w * r; c.height = h * r; }
-  x.setTransform(r, 0, 0, r, 0, 0); return [w, h];
+/* ---------- drawing ---------- */
+const cv = $('cv'), c = cv.getContext('2d');
+function fit(){
+  const r = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== w * r || cv.height !== h * r){ cv.width = w * r; cv.height = h * r; }
+  c.setTransform(r, 0, 0, r, 0, 0); return [w, h];
 }
 const lut = (() => {
-  const c = document.createElement('canvas'); c.width = 256; c.height = 1;
-  const x = c.getContext('2d'), g = x.createLinearGradient(0, 0, 256, 0);
-  [[0,'#07102b'],[.3,'#123c91'],[.55,'#18a0b8'],[.75,'#f2d544'],[.9,'#f28a2e'],[1,'#e5342f']].forEach(s => g.addColorStop(s[0], s[1]));
+  const k = document.createElement('canvas'); k.width = 256; k.height = 1;
+  const x = k.getContext('2d'), g = x.createLinearGradient(0, 0, 256, 0);
+  [[0,'#0b1c2c'],[.2,'#0f3a5c'],[.4,'#1c6f9c'],[.6,'#2fb0b8'],[.78,'#e8c43a'],[.9,'#f08a24'],[1,'#e03a2e']].forEach(s => g.addColorStop(s[0], s[1]));
   x.fillStyle = g; x.fillRect(0, 0, 256, 1);
   const d = x.getImageData(0, 0, 256, 1).data, out = [];
   for (let i = 0; i < 256; i++) out.push(`rgb(${d[i*4]},${d[i*4+1]},${d[i*4+2]})`);
@@ -154,90 +146,115 @@ const lut = (() => {
 const minUsd = () => { const v = +$('flt').value; return v ? 10 ** (2 + v / 25) : 0; };
 const fmtUsd = v => v >= 1e6 ? (v/1e6).toFixed(1)+'M' : v >= 1e3 ? Math.round(v/1e3)+'k' : Math.round(v);
 
-/* ---------- heatmap ---------- */
-function drawHeat(){
-  const [W, H] = fit(hm, hc), AX = 64, PW = W - AX;
-  hc.fillStyle = '#07102b'; hc.fillRect(0, 0, W, H);
+function sphere(x, y, r, f){
+  c.save(); c.beginPath(); c.arc(x, y, r, 0, 6.2832); c.clip();
+  c.fillStyle = '#d8423a'; c.fillRect(x - r, y - r, 2 * r, 2 * r);
+  const gy = y + r - 2 * r * f;
+  c.fillStyle = '#2fc46b'; c.fillRect(x - r, gy, 2 * r, y + r - gy);
+  const g = c.createRadialGradient(x - r * .35, y - r * .4, r * .1, x, y, r);
+  g.addColorStop(0, 'rgba(255,255,255,.45)'); g.addColorStop(1, 'rgba(0,0,0,.28)');
+  c.fillStyle = g; c.fillRect(x - r, y - r, 2 * r, 2 * r);
+  c.restore();
+}
+
+function draw(){
+  const [W, H] = fit(), SW = 150, PW = W - SW, VH = 46, CH = Math.min(110, H * .2), HH = H - VH - CH;
+  c.fillStyle = BG; c.fillRect(0, 0, W, H);
   if (!cols.length || !b0) return;
-  const win = $('win').value * 1000, now = Date.now(), viewRows = +$('zoom').value;
+  const now = Date.now(), viewRows = +$('zoom').value;
   $('zo').textContent = '±' + (viewRows / 2 * b0).toFixed(b0 < 1 ? 2 : 0);
+  $('fo').textContent = minUsd() ? '≥ $' + fmtUsd(minUsd()) : 'All';
   const lo = Math.round(smooth / b0) - viewRows / 2;
-  const m = Math.max(1, Math.ceil(viewRows / (H / 6))), nr = Math.ceil(viewRows / m), rh = H / nr;
-  const X = t => PW - (now - t) / win * PW;
-  const Y = p => H - (p / b0 - lo) / (nr * m) * H;
-  const perPx = PW * 100 / win, step = Math.max(1, Math.ceil(1 / perPx));
-  const vis = cols.filter((c, i) => c.t >= now - win && i % step === 0);
-  let mx = 0; const grids = vis.map(c => {
+  const m = Math.max(1, Math.ceil(viewRows / (HH / 6))), nr = Math.ceil(viewRows / m), rh = HH / nr;
+  const X = t => PW - (now - t) / WIN * PW;
+  const Y = p => HH - (p / b0 - lo) / (nr * m) * HH;
+  const step = Math.max(1, Math.ceil(WIN / 100 / PW));
+  const vis = cols.filter((q, i) => q.t >= now - WIN && i % step === 0);
+  let mx = 0;
+  const grids = vis.map(q => {
     const g = new Float32Array(nr);
     for (let r = 0; r < nr; r++){
       let s = 0;
-      for (let k = 0; k < m; k++){ const i = lo + r * m + k - c.base; if (i >= 0 && i < N) s += c.data[i]; }
+      for (let k = 0; k < m; k++){ const i = lo + r * m + k - q.base; if (i >= 0 && i < N) s += q.data[i]; }
       g[r] = s; if (s > mx) mx = s;
     }
     return g;
   });
-  vis.forEach((c, j) => {
-    const x = X(c.t), w = Math.max(1, (vis[j+1] ? X(vis[j+1].t) : PW) - x + 1), g = grids[j];
+  /* heatmap */
+  c.save(); c.beginPath(); c.rect(0, 0, PW, HH); c.clip();
+  vis.forEach((q, j) => {
+    const x = X(q.t), w = Math.max(1, (vis[j+1] ? X(vis[j+1].t) : PW) - x + 1), g = grids[j];
     for (let r = 0; r < nr; r++){
       if (!g[r]) continue;
-      const t = Math.min(1, Math.sqrt(g[r] / mx));
+      const t = Math.min(1, Math.sqrt(g[r] / mx) * 1.1);
       if (t < 0.03) continue;
-      hc.fillStyle = lut[(t * 255) | 0];
-      hc.fillRect(x, H - (r + 1) * rh, w, rh + 0.5);
+      c.fillStyle = lut[(t * 255) | 0];
+      c.fillRect(x, HH - (r + 1) * rh, w, rh + 0.5);
     }
   });
-  // mid price line
-  hc.beginPath(); hc.strokeStyle = 'rgba(255,255,255,.85)'; hc.lineWidth = 1.2;
-  vis.forEach((c, j) => j ? hc.lineTo(X(c.t), Y(c.mid)) : hc.moveTo(X(c.t), Y(c.mid)));
-  hc.stroke();
-  // trades
+  c.beginPath(); c.strokeStyle = 'rgba(235,242,250,.9)'; c.lineWidth = 1.2;
+  vis.forEach((q, j) => j ? c.lineTo(X(q.t), Y(q.mid)) : c.moveTo(X(q.t), Y(q.mid)));
+  c.stroke();
   const mn = minUsd();
-  for (const t of trades){
-    if (t.t < now - win || t.usd < mn) continue;
-    const x = X(t.t), y = Y(t.p), r = Math.min(26, 2 + Math.sqrt(t.usd / 1000) * 0.7);
-    hc.beginPath(); hc.arc(x, y, r, 0, 6.2832);
-    hc.fillStyle = t.buy ? 'rgba(60,220,130,.7)' : 'rgba(255,80,90,.7)'; hc.fill();
-    if (t.usd >= WHALE){ hc.strokeStyle = '#fff'; hc.lineWidth = 1.5; hc.stroke(); }
+  for (const b of trades){
+    const usd = b.buy + b.sell;
+    if (b.t < now - WIN || usd < mn) continue;
+    const x = X(b.t), y = Y(b.p), r = Math.min(26, 3 + Math.sqrt(usd / 1200));
+    if (y < -30 || y > HH + 30) continue;
+    sphere(x, y, r, b.buy / usd);
+    if (usd >= WHALE){ c.beginPath(); c.arc(x, y, r + 1.5, 0, 6.2832); c.strokeStyle = '#fff'; c.lineWidth = 1.5; c.stroke(); }
   }
-  // price axis
-  hc.fillStyle = '#0b1020'; hc.fillRect(PW, 0, AX, H);
-  hc.fillStyle = '#7d8bb8'; hc.font = '11px system-ui'; hc.textAlign = 'left';
-  const stepP = niceStep(viewRows * b0 / 6);
-  for (let p = Math.ceil((lo * b0) / stepP) * stepP; p < (lo + viewRows) * b0; p += stepP)
-    hc.fillText(p.toFixed(dec()), PW + 6, Y(p) + 4);
+  c.restore();
+  /* price strip: order book bars + labels */
+  c.fillStyle = '#0f1b27'; c.fillRect(PW, 0, SW, HH);
+  const last = grids[grids.length - 1];
+  if (last){
+    const lm = Math.max(...last, 1e-9);
+    for (let r = 0; r < nr; r++){
+      if (!last[r]) continue;
+      const price = (lo + r * m + m / 2) * b0, w = Math.sqrt(last[r] / lm) * 84;
+      c.fillStyle = price < mid ? 'rgba(47,196,107,.75)' : 'rgba(224,70,58,.75)';
+      c.fillRect(PW + 2, HH - (r + 1) * rh + 1, w, Math.max(1, rh - 1));
+    }
+  }
+  c.fillStyle = '#7e93a6'; c.font = '11px system-ui'; c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+  const sp = niceStep(viewRows * b0 / 7);
+  for (let p = Math.ceil(lo * b0 / sp) * sp; p < (lo + viewRows) * b0; p += sp) c.fillText(p.toFixed(dec()), PW + 90, Y(p) + 4);
   const yy = Y(lastPx || mid);
-  hc.fillStyle = '#dbe3ff'; hc.fillRect(PW, yy - 9, AX, 18);
-  hc.fillStyle = '#0b1020'; hc.fillText((lastPx || mid).toFixed(dec()), PW + 6, yy + 4);
+  c.fillStyle = '#cfdbe6'; c.fillRect(PW + 86, yy - 9, SW - 86, 18);
+  c.fillStyle = '#0b1c2c'; c.fillText((lastPx || mid).toFixed(dec()), PW + 90, yy + 4);
+  /* volume bars */
+  const sec = new Map(); let vm = 0;
+  for (const b of trades){
+    if (b.t < now - WIN) continue;
+    const k = Math.floor(b.t / 1000), e = sec.get(k) || [0, 0];
+    e[0] += b.buy; e[1] += b.sell; sec.set(k, e); vm = Math.max(vm, e[0] + e[1]);
+  }
+  const bw = PW / (WIN / 1000), vh = VH - 10;
+  for (const [k, e] of sec){
+    const x = X(k * 1000), hb = e[0] / vm * vh, hs = e[1] / vm * vh;
+    c.fillStyle = '#2fc46b'; c.fillRect(x, HH + VH - hb, Math.max(1, bw - 1), hb);
+    c.fillStyle = '#e0463a'; c.fillRect(x, HH + VH - hb - hs, Math.max(1, bw - 1), hs);
+  }
+  /* CVD */
+  const y0 = HH + VH + 8, ch = CH - 16, pts = cvdPts.filter(q => q.t >= now - WIN);
+  if (pts.length > 1){
+    let a = Infinity, z = -Infinity;
+    pts.forEach(q => { a = Math.min(a, q.v); z = Math.max(z, q.v); });
+    const R = (z - a) || 1;
+    c.beginPath(); c.strokeStyle = '#e5574b'; c.lineWidth = 1.4;
+    pts.forEach((q, i) => { const px = X(q.t), py = y0 + ch - (q.v - a) / R * ch; i ? c.lineTo(px, py) : c.moveTo(px, py); });
+    c.stroke();
+  }
+  /* separators + labels */
+  c.strokeStyle = '#1f3446'; c.lineWidth = 1;
+  [HH, HH + VH].forEach(y => { c.beginPath(); c.moveTo(0, y + .5); c.lineTo(W, y + .5); c.stroke(); });
+  c.beginPath(); c.moveTo(PW + .5, 0); c.lineTo(PW + .5, H); c.stroke();
+  c.fillStyle = '#7e93a6'; c.fillText('Volume', 8, HH + 14); c.fillText('Cumulative volume delta', 8, HH + VH + 14);
 }
-
-/* ---------- DOM ladder ---------- */
-function drawDom(){
-  const [W, H] = fit(dm, dc);
-  dc.fillStyle = '#0b1020'; dc.fillRect(0, 0, W, H);
-  if (!ladder.a.length) return;
-  const rh = Math.min(20, (H - 22) / 40), top = H / 2 - 20 * rh;
-  const mx = Math.max(...ladder.a.map(x => x[1]), ...ladder.b.map(x => x[1]));
-  dc.font = '11px system-ui'; dc.textBaseline = 'middle';
-  const row = (arr, i, y, col, bar) => {
-    const [p, q] = arr;
-    dc.fillStyle = bar; dc.fillRect(W, y, -q / mx * W, rh - 1);
-    dc.fillStyle = col; dc.textAlign = 'left'; dc.fillText(p.toFixed(dec()), 6, y + rh / 2);
-    dc.fillStyle = '#dbe3ff'; dc.textAlign = 'right'; dc.fillText(q < 10 ? q.toFixed(3) : q.toFixed(1), W - 6, y + rh / 2);
-  };
-  ladder.a.slice().reverse().forEach((a, i) => row(a, i, top + i * rh, '#ff8a92', 'rgba(255,80,90,.28)'));
-  ladder.b.forEach((b, i) => row(b, i, H / 2 + 1 + i * rh, '#7ff0b0', 'rgba(60,220,130,.28)'));
-  dc.fillStyle = '#7d8bb8'; dc.textAlign = 'center';
-  dc.fillText('spread ' + (ladder.a[0][0] - ladder.b[0][0]).toFixed(dec()), W / 2, H / 2);
-}
-
-/* ---------- loop & controls ---------- */
-let last = 0;
-(function loop(t){
-  if (t - last > 50){ last = t; drawHeat(); drawDom(); }
-  requestAnimationFrame(loop);
-})(0);
+let lastT = 0;
+(function loop(t){ if (t - lastT > 50){ lastT = t; draw(); } requestAnimationFrame(loop); })(0);
 $('sym').onchange = e => { sym = e.target.value; clearHistory(); connect(); };
-$('flt').oninput = e => { $('fo').textContent = +e.target.value ? '≥ $' + fmtUsd(minUsd()) : 'All'; };
 connect();
 </script>
 </body>
